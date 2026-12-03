@@ -1,0 +1,16 @@
+.agents
+.aws
+.codex
+.env*
+.git
+.idea
+.phpunit.cache
+.phpunit.result.cache
+auth.json
+bootstrap/cache/*
+database/*.sqlite*
+node_modules
+public/build
+public/hot
+storage
+vendor
