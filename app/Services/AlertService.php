@@ -9,11 +9,8 @@ use App\Models\Alert;
 use App\Repositories\AlertOutboxRepository;
 use App\Repositories\AlertRepository;
 use Carbon\CarbonImmutable;
-use Illuminate\Bus\UniqueLock;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Bus;
-use Throwable;
 
 class AlertService
 {
@@ -21,7 +18,6 @@ class AlertService
         private readonly AlertRepository $alertRepo,
         private readonly GoldPriceProvider $provider,
         private readonly AlertOutboxRepository $outboxRepo,
-        private readonly UniqueLock $uniqueLock,
     ) {}
 
     public function create(int $userId, $request): Alert
@@ -67,61 +63,24 @@ class AlertService
     public function dispatchPending(): int
     {
         $total = 0;
-        $afterId = 0;
-        $limit = config('alerts.batch_size');
 
         do {
-            [$afterId, $count, $dispatchFailure] = $this->outboxRepo->transaction(function () use ($limit, $afterId) {
-                $rows = $this->outboxRepo->claimUndispatched($limit, $afterId);
-                $pushed = [];
-                $dispatchFailure = null;
+            $ids = $this->outboxRepo->transaction(function () {
+                $rows = $this->outboxRepo->claimUndispatched(config('alerts.batch_size'));
+
                 foreach ($rows as $row) {
-                    try {
-                        if ($this->dispatchIfUnique($row->id)) {
-                            $pushed[] = $row->id;
-                        }
-                    } catch (Throwable $exception) {
-                        $dispatchFailure = $exception;
-                        break;
-                    }
+                    SendPriceAlertEmail::dispatch($row->id)->beforeCommit();
                 }
 
-                if ($pushed !== []) {
-                    $this->outboxRepo->markDispatched($pushed);
-                }
+                $ids = $rows->pluck('id')->all();
+                $this->outboxRepo->markDispatched($ids);
 
-                // Move past locked IDs for this run and retry them on the next schedule.
-                return [$rows->last()?->id, count($pushed), $dispatchFailure];
+                return $ids;
             });
 
-            if ($dispatchFailure !== null) {
-                // Redis pushes survive a database rollback. Report the failure after recording successful pushes.
-                throw $dispatchFailure;
-            }
-
-            $total += $count;
-        } while ($afterId !== null);
+            $total += count($ids);
+        } while ($ids !== []);
 
         return $total;
-    }
-
-    private function dispatchIfUnique(int $outboxId): bool
-    {
-        $job = (new SendPriceAlertEmail($outboxId))->beforeCommit();
-
-        // PendingDispatch silently skips duplicates. Acquire its lock explicitly so we know which rows to mark.
-        if (! $this->uniqueLock->acquire($job)) {
-            return false;
-        }
-
-        try {
-            Bus::dispatch($job);
-        } catch (Throwable $exception) {
-            $this->uniqueLock->release($job);
-
-            throw $exception;
-        }
-
-        return true;
     }
 }

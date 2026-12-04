@@ -42,28 +42,7 @@ class AlertOutboxTest extends TestCase
         Queue::assertNotPushed(SendPriceAlertEmail::class, fn ($job) => $job->outboxId === $dispatched);
     }
 
-    public function test_relay_skips_a_locked_batch_and_retries_it_after_expiry(): void
-    {
-        $this->freezeSecond();
-        config(['alerts.batch_size' => 1]);
-        Queue::fake();
-        $locked = $this->outbox();
-        $next = $this->outbox();
-        SendPriceAlertEmail::dispatch($locked);
-
-        $service = app(AlertService::class);
-        $this->assertSame(1, $service->dispatchPending());
-        $this->assertDatabaseHas('alert_outbox', ['id' => $locked, 'dispatched_at' => null]);
-        $this->assertNotNull(DB::table('alert_outbox')->where('id', $next)->value('dispatched_at'));
-        Queue::assertPushed(SendPriceAlertEmail::class, 2);
-
-        $this->travel(601)->seconds();
-        $this->assertSame(1, $service->dispatchPending());
-        $this->assertNotNull(DB::table('alert_outbox')->where('id', $locked)->value('dispatched_at'));
-        Queue::assertPushed(SendPriceAlertEmail::class, 3);
-    }
-
-    public function test_partial_push_failure_records_success_and_retries_only_the_failed_job(): void
+    public function test_partial_push_failure_leaves_the_batch_pending_for_retry(): void
     {
         config(['alerts.batch_size' => 2]);
         $first = $this->outbox();
@@ -76,6 +55,9 @@ class AlertOutboxTest extends TestCase
             ->with(\Mockery::on(fn (SendPriceAlertEmail $job) => $job->outboxId === $second))
             ->once()->ordered()->andThrow(new \RuntimeException('Queue unavailable'));
         Bus::shouldReceive('dispatch')
+            ->with(\Mockery::on(fn (SendPriceAlertEmail $job) => $job->outboxId === $first))
+            ->once()->ordered()->andReturn('first job retried');
+        Bus::shouldReceive('dispatch')
             ->with(\Mockery::on(fn (SendPriceAlertEmail $job) => $job->outboxId === $second))
             ->once()->ordered()->andReturn('second job');
 
@@ -86,35 +68,37 @@ class AlertOutboxTest extends TestCase
             $this->assertSame('Queue unavailable', $exception->getMessage());
         }
 
-        $this->assertNotNull(DB::table('alert_outbox')->where('id', $first)->value('dispatched_at'));
+        $this->assertDatabaseHas('alert_outbox', ['id' => $first, 'dispatched_at' => null]);
         $this->assertDatabaseHas('alert_outbox', ['id' => $second, 'dispatched_at' => null]);
-        $this->assertSame(1, $service->dispatchPending());
+        $this->assertSame(2, $service->dispatchPending());
+        $this->assertNotNull(DB::table('alert_outbox')->where('id', $first)->value('dispatched_at'));
         $this->assertNotNull(DB::table('alert_outbox')->where('id', $second)->value('dispatched_at'));
     }
 
-    public function test_queue_uniqueness_is_scoped_to_the_outbox_id_and_expires(): void
+    public function test_duplicate_dispatches_send_once_and_preserve_the_sent_time(): void
     {
         $this->freezeSecond();
         Queue::fake();
-        $first = $this->outbox();
-        $second = $this->outbox();
+        $id = $this->outbox(['dispatched_at' => now()]);
+        $this->mock(PriceAlertMailer::class)->shouldReceive('send')->once()
+            ->with('ali@example.com', 25_000_000, 25_020_000, $id, 1);
 
-        SendPriceAlertEmail::dispatch($first);
-        SendPriceAlertEmail::dispatch($first);
-        SendPriceAlertEmail::dispatch($second);
-
+        SendPriceAlertEmail::dispatch($id);
+        SendPriceAlertEmail::dispatch($id);
         Queue::assertPushed(SendPriceAlertEmail::class, 2);
-        Queue::assertPushed(SendPriceAlertEmail::class, fn ($job) => $job->outboxId === $first);
-        Queue::assertPushed(SendPriceAlertEmail::class, fn ($job) => $job->outboxId === $second);
+        [$first, $duplicate] = Queue::pushed(SendPriceAlertEmail::class)->all();
 
-        $this->travel(601)->seconds();
-        SendPriceAlertEmail::dispatch($first);
-        Queue::assertPushed(SendPriceAlertEmail::class, 3);
+        app()->call([$first, 'handle']);
+        $sentAt = DB::table('alert_outbox')->where('id', $id)->value('sent_at');
+        $this->assertNotNull($sentAt);
+
+        $this->travel(1)->minute();
+        app()->call([$duplicate, 'handle']);
+        $this->assertSame($sentAt, DB::table('alert_outbox')->where('id', $id)->value('sent_at'));
     }
 
-    public function test_duplicate_jobs_log_the_notification_once_and_keep_the_original_sent_time(): void
+    public function test_mailer_logs_the_notification(): void
     {
-        $this->freezeSecond();
         $id = $this->outbox(['dispatched_at' => now()]);
         Log::shouldReceive('info')->once()->with('Price alert email simulated', [
             'outbox_id' => $id,
@@ -124,12 +108,6 @@ class AlertOutboxTest extends TestCase
         ]);
 
         SendPriceAlertEmail::dispatchSync($id);
-        $sentAt = DB::table('alert_outbox')->where('id', $id)->value('sent_at');
-        $this->assertNotNull($sentAt);
-
-        $this->travel(1)->minute();
-        SendPriceAlertEmail::dispatchSync($id);
-        $this->assertSame($sentAt, DB::table('alert_outbox')->where('id', $id)->value('sent_at'));
     }
 
     public function test_concurrent_job_exits_without_releasing_while_mailer_runs_outside_a_transaction(): void

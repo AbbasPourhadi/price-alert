@@ -33,14 +33,14 @@ Worker  → execution lock → read unsent notification → deliver → mark sen
 
 - **Exact prices.** PHP `int` and PostgreSQL `BIGINT` keep whole-Toman arithmetic exact. Expiry times use UTC.
 - **Bounded work.** The [matcher](app/Services/AlertMatchingService.php) uses batches of 1,000 by default, indexed target ranges and `FOR UPDATE SKIP LOCKED`. Each run fixes the observed price and maximum alert ID, so concurrent inserts cannot extend it indefinitely.
-- **Durable handoff.** Matching and outbox insertion commit together. The [relay](app/Services/AlertService.php) marks only successful queue pushes as dispatched. `dispatched_at` tracks handoff and `sent_at` tracks completion.
+- **Durable handoff.** Matching and outbox insertion commit together. The [relay](app/Services/AlertService.php) marks a batch as dispatched after all its queue pushes succeed. If a later push fails, earlier Redis pushes survive and the next relay run can enqueue those rows again while they remain unsent. `dispatched_at` tracks handoff and `sent_at` tracks completion.
 - **Separate delivery.** Workers send through the [PriceAlertMailer contract](app/Contracts/PriceAlertMailer.php), keeping delivery outside database transactions and row locks.
 
-The [job](app/Jobs/SendPriceAlertEmail.php) uses two locks per outbox ID. `ShouldBeUnique` limits duplicate dispatches for up to 600 seconds. A separate 60-second execution lock prevents simultaneous sends. A competing job exits, leaving the lock holder responsible for completion and retries. Already-sent and missing rows are ignored.
+The [job](app/Jobs/SendPriceAlertEmail.php) supports **at-least-once enqueue and idempotent delivery**. A 60-second execution lock per outbox ID prevents simultaneous sends. A competing job exits, leaving the lock holder responsible for completion and retries. Once `markSent` records a successful send, `findUnsent` skips the row on later attempts. Missing rows are also ignored.
 
 Workers must share Redis and use `CACHE_STORE=redis`, because execution locking uses the default cache store. Keep the enforced job timeout below the lock expiry and queue `retry_after`. Current values are **30 < 60 < 90 seconds**, with five attempts and a ten-second backoff. Timeout enforcement requires `pcntl`. A real mailer needs a shorter network timeout.
 
-Delivery is at-least-once. A crash before saving `sent_at`, or an uncertain provider response, can repeat a send. The mailer receives the outbox ID for provider-side deduplication. Jobs recorded in `failed_jobs` can be retried through [Horizon](http://127.0.0.1:8000/horizon) or `php artisan queue:retry <id>`. A job lost from Redis must be re-dispatched using its outbox ID after confirming no worker is processing it. The relay skips rows with `dispatched_at` already set. Lock expiry alone does not requeue work.
+A crash before saving `sent_at`, or an uncertain provider response, can repeat a send. The mailer receives the outbox ID for provider-side deduplication. Jobs recorded in `failed_jobs` can be retried through [Horizon](http://127.0.0.1:8000/horizon) or `php artisan queue:retry <id>`. A job lost from Redis must be re-dispatched using its outbox ID after confirming no worker is processing it. The relay skips rows with `dispatched_at` already set. Lock expiry alone does not requeue work.
 
 This read-only query lists incomplete handoffs for inspection, including jobs still in progress.
 

@@ -5,13 +5,12 @@ namespace App\Jobs;
 use App\Contracts\PriceAlertMailer;
 use App\Repositories\AlertOutboxRepository;
 use Illuminate\Bus\Queueable;
-use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Facades\Cache;
 
-class SendPriceAlertEmail implements ShouldQueue, ShouldBeUnique
+class SendPriceAlertEmail implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable;
 
@@ -23,17 +22,10 @@ class SendPriceAlertEmail implements ShouldQueue, ShouldBeUnique
 
     public int $backoff = 10;
 
-    public int $uniqueFor = 600;
-
     public function __construct(public readonly int $outboxId)
     {
         $this->onConnection('redis');
         $this->onQueue('alerts');
-    }
-
-    public function uniqueId(): string
-    {
-        return (string) $this->outboxId;
     }
 
     public function handle(AlertOutboxRepository $outboxRepo, PriceAlertMailer $mailer): void

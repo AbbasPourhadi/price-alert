@@ -21,10 +21,10 @@ class AlertOutboxRepository
         }
     }
 
-    public function claimUndispatched(int $limit, int $afterId = 0): Collection
+    public function claimUndispatched(int $limit): Collection
     {
         return DB::table('alert_outbox')
-            ->where('id', '>', $afterId)
+            ->select('id')
             ->whereNull('dispatched_at')
             ->whereNull('sent_at')
             ->orderBy('id')
