@@ -103,6 +103,7 @@ class AlertOutboxTest extends TestCase
         Log::shouldReceive('info')->once()->with('Price alert email simulated', [
             'outbox_id' => $id,
             'user_id' => 1,
+            'email' => 'ali@example.com',
             'target_price' => 25_000_000,
             'trigger_price' => 25_020_000,
         ]);

@@ -3,10 +3,13 @@
 namespace Tests\Feature;
 
 use App\Contracts\GoldPriceProvider;
+use App\Contracts\PriceAlertMailer;
+use App\Jobs\SendPriceAlertEmail;
 use App\Models\Alert;
 use App\Services\AlertMatchingService;
 use App\Support\MockUser;
 use Carbon\CarbonImmutable;
+use Database\Seeders\GoldDemoSeeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
@@ -21,6 +24,7 @@ class AlertFlowTest extends TestCase
             $this->markTestSkipped('Requires a disposable PostgreSQL or MySQL 8+ database ending in _test.');
         }
         $this->artisan('migrate:fresh', ['--force' => true])->assertSuccessful();
+        $this->seed(GoldDemoSeeder::class);
     }
 
     public function test_creation_uses_direction_rule_and_normalizes_expiry(): void
@@ -167,5 +171,38 @@ class AlertFlowTest extends TestCase
         $this->artisan('alerts:watch')->assertSuccessful();
         $this->assertDatabaseCount('alerts', 1);
         $this->assertDatabaseCount('alert_outbox', 0);
+    }
+
+    public function test_two_demo_users_receive_only_their_own_alerts(): void
+    {
+        Queue::fake();
+        $this->mock(GoldPriceProvider::class)->shouldReceive('current')->andReturn(25_000_000);
+        $target = 25_100_000;
+        $trigger = 25_200_000;
+        $secondUser = ['X-Demo-User' => 'second'];
+
+        $firstId = $this->postJson('/api/alerts', ['target_price' => $target])
+            ->assertCreated()->json('data.id');
+        $secondId = $this->postJson('/api/alerts', ['target_price' => $target], $secondUser)
+            ->assertCreated()->json('data.id');
+        $this->getJson('/api/alerts')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $firstId);
+        $this->getJson('/api/alerts', $secondUser)->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $secondId);
+        $this->deleteJson('/api/alerts/'.$firstId, headers: $secondUser)->assertNotFound();
+
+        $this->assertSame(2, app(AlertMatchingService::class)->process($trigger));
+        $this->assertDatabaseCount('alerts', 0);
+        $outboxIds = DB::table('alert_outbox')->pluck('id', 'user_id');
+        $mailer = $this->mock(PriceAlertMailer::class);
+        $mailer->shouldReceive('send')->once()
+            ->with(MockUser::EMAIL, $target, $trigger, $outboxIds[1], 1);
+        $mailer->shouldReceive('send')->once()
+            ->with(MockUser::SECOND_EMAIL, $target, $trigger, $outboxIds[2], 2);
+
+        $this->artisan('alerts:dispatch')->assertSuccessful();
+        Queue::assertPushed(SendPriceAlertEmail::class, 2);
+        foreach (Queue::pushed(SendPriceAlertEmail::class) as $job) {
+            app()->call([$job, 'handle']);
+        }
+        $this->assertSame(2, DB::table('alert_outbox')->whereNotNull('sent_at')->count());
     }
 }

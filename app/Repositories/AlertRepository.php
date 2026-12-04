@@ -59,6 +59,7 @@ class AlertRepository
         $expiryCutoff = Alert::formatExpiry($tickTime);
 
         $up = Alert::query()
+            ->has('user')
             ->where('direction', AlertDirection::Up->value)
             ->where('target_price', '<=', $price)
             ->where('id', '<=', $latestId)
@@ -72,6 +73,7 @@ class AlertRepository
         $remaining = $limit - $up->count();
         if ($remaining > 0) {
             $down = Alert::query()
+                ->has('user')
                 ->where('direction', AlertDirection::Down->value)
                 ->where('target_price', '>=', $price)
                 ->where('id', '<=', $latestId)
@@ -88,6 +90,6 @@ class AlertRepository
             Alert::query()->whereKey($claimed->modelKeys())->delete();
         }
 
-        return $claimed;
+        return $claimed->load('user:id,email');
     }
 }

@@ -8,6 +8,13 @@ BEGIN
 
     TRUNCATE alerts, alert_outbox RESTART IDENTITY;
 
+    INSERT INTO users (id, name, email, password)
+    SELECT n, 'Benchmark user ' || n,
+           CASE WHEN n = 1 THEN 'test@example.com' ELSE 'benchmark-' || n || '@example.com' END,
+           'disabled'
+    FROM generate_series(1, 100000) AS users(n)
+    ON CONFLICT (id) DO NOTHING;
+
     -- 100,000 users x 20 alerts. Five active alerts per Toman in either direction.
     INSERT INTO alerts (user_id, direction, target_price, expires_at, created_at, updated_at)
     SELECT (n - 1) % 100000 + 1,

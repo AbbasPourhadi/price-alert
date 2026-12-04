@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Services\AlertMatchingService;
+use Database\Seeders\GoldDemoSeeder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
@@ -19,6 +20,7 @@ class AlertBatchingTest extends TestCase
         }
 
         $this->artisan('migrate:fresh', ['--force' => true])->assertSuccessful();
+        $this->seed(GoldDemoSeeder::class);
     }
 
     public function test_large_crossing_creates_one_outbox_row_per_alert_across_batches(): void

@@ -2,7 +2,7 @@
 
 A Laravel 11 service for one-time gold price alerts in **whole Tomans**, using PostgreSQL, Redis and Horizon. Matched alerts are replaced atomically with outbox notifications, then delivered by queue workers.
 
-The demo uses [one mock user](app/Support/MockUser.php) without authentication, a simulated gold price and a [logging mailer](app/Services/Mailer.php). No external email is sent.
+The demo uses two seeded users, a simulated gold price and a [logging mailer](app/Services/Mailer.php). Each notification uses its alert owner's email. The mailer logs the recipient instead of sending external email.
 
 ## Run locally
 
@@ -13,6 +13,13 @@ docker compose up -d
 ```
 
 The stack includes PHP 8.3, PostgreSQL 16, Redis 7, migrations, the scheduler and Horizon. Check [health](http://127.0.0.1:8000/up) and [Horizon](http://127.0.0.1:8000/horizon), available with `APP_ENV=local`. The migration container exits after success.
+
+The migration container seeds `test@example.com` and `second-demo@example.com`. Alert requests default to the first user. Pass `X-Demo-User: second` to create, list, or delete alerts as the second user. This selector is for the local demo and carries no authentication.
+
+```bash
+curl -H 'Content-Type: application/json' -d '{"target_price":25100000}' http://127.0.0.1:8000/api/alerts
+curl -H 'X-Demo-User: second' -H 'Content-Type: application/json' -d '{"target_price":25100000}' http://127.0.0.1:8000/api/alerts
+```
 
 ```bash
 docker compose logs -f scheduler horizon
@@ -62,7 +69,7 @@ The [schedule](routes/console.php) prevents overlapping runs. Matching that exce
 
 ## Benchmarks
 
-One local run used **2,000,000 alerts across 100,000 users**, PHP 8.3, PostgreSQL 16, Redis 7 and k6 2.4.0, with 8 Docker CPUs and 3.77 GiB RAM. Scheduler and queue workers were stopped. These results exclude notification delivery.
+The baseline run predates per-user recipient lookup. It used **2,000,000 alerts across 100,000 user IDs**, PHP 8.3, PostgreSQL 16, Redis 7 and k6 2.4.0, with 8 Docker CPUs and 3.77 GiB RAM. Scheduler and queue workers were stopped. These results exclude notification delivery.
 
 [matching.php](benchmarks/matching.php) measures matching, commits and outbox inserts in batches of 1,000. Seeding is outside the timing.
 
@@ -119,7 +126,7 @@ Inspect each summary, including threshold failures at high load. Stop the server
 
 ## Tests
 
-Verified on PHP 8.3 and PostgreSQL 16. Use a disposable database ending in `_test`. Feature tests run `migrate:fresh` and must run serially.
+Verified on PHP 8.3 and PostgreSQL 16. Running `php artisan test` with the default SQLite configuration runs the basic tests and skips the alert database tests. For the full suite, use PostgreSQL and a disposable database ending in `_test`. Feature tests run `migrate:fresh` and must run serially.
 
 ```bash
 # Once per test volume

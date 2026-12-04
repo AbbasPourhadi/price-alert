@@ -43,7 +43,7 @@ services:
 
   migrate:
     <<: *laravel
-    command: ["php", "artisan", "migrate", "--force"]
+    command: ["php", "artisan", "migrate", "--force", "--seed"]
     depends_on:
       db:
         condition: service_healthy

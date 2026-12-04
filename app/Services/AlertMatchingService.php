@@ -4,7 +4,6 @@ namespace App\Services;
 
 use App\Repositories\AlertOutboxRepository;
 use App\Repositories\AlertRepository;
-use App\Support\MockUser;
 use Carbon\CarbonImmutable;
 
 class AlertMatchingService
@@ -25,7 +24,7 @@ class AlertMatchingService
                 $claimed = $this->alertRepo->claimCrossed($price, config('alerts.batch_size'), $latestId, $tickTime);
                 $rows = $claimed->map(fn ($alert) => [
                     'user_id' => $alert->user_id,
-                    'email' => MockUser::EMAIL,
+                    'email' => $alert->user->email,
                     'target_price' => $alert->target_price,
                     'trigger_price' => $price,
                     'created_at' => $tickTime,

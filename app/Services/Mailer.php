@@ -17,6 +17,7 @@ class Mailer implements PriceAlertMailer
         Log::info('Price alert email simulated', [
             'outbox_id' => $outboxId,
             'user_id' => $userId,
+            'email' => $email,
             'target_price' => $targetPrice,
             'trigger_price' => $triggerPrice,
         ]);
